@@ -14,15 +14,16 @@ namespace GKBulkDelete
     /// Shift + left-click items in your inventory to select several, then delete them all at once.
     /// Uses the same removal as the game's own "Destroy", with the game's own yes/no dialog first.
     /// </summary>
-    [BepInPlugin("gkbulkdelete.inventory", "GK Bulk Delete", "0.1.0")]
+    [BepInPlugin("gkbulkdelete.inventory", "GK Bulk Delete", "0.2.0")]
     public class Plugin : BaseUnityPlugin
     {
         public static ManualLogSource Log;
         public static ConfigEntry<bool> CfgConfirm;
         public static ConfigEntry<KeyCode> CfgDeleteKey;
+        public static ConfigEntry<bool> CfgTools;
 
-        /// <summary>One selected stack and the inventory (yours or a bag) it sits in.</summary>
-        public class Sel { public Item Container; public Item Item; }
+        /// <summary>One selected stack and the list (your inventory, a bag or the tool belt) it sits in.</summary>
+        public class Sel { public List<Item> Home; public Item Item; }
         public static readonly List<Sel> Selected = new List<Sel>();
 
         static readonly AccessTools.FieldRef<InventoryGUI, InventoryPanelGUI> PanelRef = AccessTools.FieldRefAccess<InventoryGUI, InventoryPanelGUI>("_inventory_panel");
@@ -41,8 +42,9 @@ namespace GKBulkDelete
             Log = Logger;
             CfgConfirm = Config.Bind("General", "Confirm", true, "Ask before deleting the selected items.");
             CfgDeleteKey = Config.Bind("General", "DeleteKey", KeyCode.Delete, "Key that deletes the selected items while the inventory is open.");
+            CfgTools = Config.Bind("General", "DestroyTools", true, "Lets you destroy tools, weapons and armour, equipped or not. Takes effect the next time the game starts.");
             new Harmony("gkbulkdelete.inventory").PatchAll();
-            Log.LogInfo("GK Bulk Delete 0.1.0 loaded.");
+            Log.LogInfo("GK Bulk Delete 0.2.0 loaded.");
         }
 
         public static InventoryGUI Inv
@@ -69,16 +71,10 @@ namespace GKBulkDelete
         public static bool CanDelete(Item it)
         {
             if (it == null || it.IsEmpty() || it.definition == null || it.definition.player_cant_throw_out) return false;
-            try
-            {
-                if (it.is_equipped) return false;
-                if (MainGame.me.player.data.secondary_inventory.Contains(it)) return false;
-            }
-            catch { }
-            return true;
+            return (CfgTools.Value && Tools.IsTool(it.definition)) || !Tools.IsEquipped(it);
         }
 
-        static bool StillThere(Sel s) => s.Container != null && s.Container.inventory != null && s.Container.inventory.Contains(s.Item) && !s.Item.IsEmpty();
+        static bool StillThere(Sel s) => s.Home != null && s.Home.Contains(s.Item) && !s.Item.IsEmpty();
 
         void Update()
         {
@@ -91,16 +87,10 @@ namespace GKBulkDelete
         {
             if (Selected.Count == 0) return;
             if (!CfgConfirm.Value) { DeleteSelected(); return; }
-            var names = Selected.Select(s =>
-            {
-                string n = s.Item.definition.GetItemName();
-                return s.Item.value > 1 ? n + " (" + s.Item.value + ")" : n;
-            }).ToList();
-            string list = string.Join(", ", names.Take(6)) + (names.Count > 6 ? ", +" + (names.Count - 6) : "");
             _dialogOpen = true;
             try
             {
-                GUIElements.me.dialog.OpenYesNo(GJL.L("destroy_question", list),
+                GUIElements.me.dialog.OpenYesNo(Tools.Question(Selected.Select(s => s.Item).ToList()),
                     () => { _dialogOpen = false; DeleteSelected(); },
                     () => { _dialogOpen = false; },
                     () => { _dialogOpen = false; });
@@ -116,12 +106,27 @@ namespace GKBulkDelete
                 if (!StillThere(s) || !CanDelete(s.Item)) continue;
                 // remove exactly this stack: the game's RemoveItem takes from the last stack of the same item
                 int n = s.Item.value;
-                try { if (s.Container.inventory.RemoveAll(x => ReferenceEquals(x, s.Item)) > 0) { stacks++; items += n; } }
+                try { if (s.Home.RemoveAll(x => ReferenceEquals(x, s.Item)) > 0) { stacks++; items += n; } }
                 catch (Exception e) { Log.LogWarning("Could not delete " + s.Item.id + ": " + e.Message); }
             }
             Selected.Clear();
-            try { var inv = Inv; if (inv != null) RedrawMethod?.Invoke(inv, null); } catch { }
+            Redraw();
             Log.LogInfo("Deleted " + stacks + " stacks (" + items + " items).");
+        }
+
+        public static void Redraw()
+        {
+            try { var inv = Inv; if (inv != null) RedrawMethod?.Invoke(inv, null); }
+            catch (Exception e) { Log.LogWarning("Redraw: " + e.Message); }
+        }
+
+        /// <summary>The cell showing this item, in the inventory or on the tool belt.</summary>
+        static BaseItemCellGUI CellOf(InventoryGUI inv, InventoryPanelGUI panel, Item item)
+        {
+            if (inv.toolbelt_items != null)
+                foreach (var t in inv.toolbelt_items)
+                    if (t.item != null && t.item.item == item) return t.item;
+            return panel.GetItemCellGuiForItem(item);
         }
 
         // ---------------- drawing ----------------
@@ -175,7 +180,7 @@ namespace GKBulkDelete
             foreach (var s in Selected)
             {
                 BaseItemCellGUI cell = null;
-                try { cell = panel.GetItemCellGuiForItem(s.Item); } catch { }
+                try { cell = CellOf(inv, panel, s.Item); } catch { }
                 if (cell == null || !cell.gameObject.activeInHierarchy) continue;
                 var w = cell.widget;
                 if (w == null) continue;
@@ -235,12 +240,10 @@ namespace GKBulkDelete
 
                 var hit = Plugin.Selected.FirstOrDefault(s => s.Item == item);
                 if (hit != null) { Plugin.Selected.Remove(hit); return false; }
-                if (!Plugin.CanDelete(item)) return false; // equipped or quest items can't be thrown out
+                if (!Plugin.CanDelete(item)) return false; // quest items can't be thrown out
 
-                var container = Plugin.Panel(__instance)?.selected_widget?.inventory_data ?? MainGame.me.player.data;
-                if (container?.inventory == null || !container.inventory.Contains(item)) container = MainGame.me.player.data;
-                if (!container.inventory.Contains(item)) return false;
-                Plugin.Selected.Add(new Plugin.Sel { Container = container, Item = item });
+                var home = Tools.HomeOf(item);
+                if (home != null) Plugin.Selected.Add(new Plugin.Sel { Home = home, Item = item });
                 return false;
             }
             catch (Exception e)
