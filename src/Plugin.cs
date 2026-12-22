@@ -172,7 +172,7 @@ namespace GKBulkDelete
             var inv = Inv;
             var panel = Panel(inv);
             if (panel == null) return;
-            float k = Screen.height / 1080f;
+            float k = GameArt.UiK;
             GUI.depth = -500;
 
             // mark each selected cell
@@ -198,7 +198,7 @@ namespace GKBulkDelete
                 area = ScreenRect(new[] { b.min, b.max, new Vector3(b.min.x, b.max.y, b.min.z), new Vector3(b.max.x, b.min.y, b.min.z) });
             }
             catch { area = new Rect(Screen.width / 2f - 200 * k, Screen.height / 2f, 400 * k, 10); }
-            // virtual 1080p units, like the game's own windows
+            // the game's own HUD size
             float vw = 300, vh = 58;
             var bar = new Rect(area.center.x / k - vw / 2, area.yMax / k + 6, vw, vh);
             float sh = Screen.height / k, sw = Screen.width / k;
@@ -209,6 +209,7 @@ namespace GKBulkDelete
 
             var oldM = GUI.matrix;
             GUI.matrix = Matrix4x4.Scale(new Vector3(k, k, 1));
+            GameArt.RefK = 1f;
             try
             {
                 Ledger.Window(bar);
@@ -220,7 +221,7 @@ namespace GKBulkDelete
                 if (Ledger.Button(del, destroy, Ledger.Red, Ledger.Text, 15, !_dialogOpen)) AskDelete();
                 if (Ledger.Button(can, GJL.L("cancel"), Ledger.Dark, Ledger.Text, 15, !_dialogOpen)) Selected.Clear();
             }
-            finally { GUI.matrix = oldM; }
+            finally { GUI.matrix = oldM; GameArt.RefK = 0f; }
         }
     }
 
