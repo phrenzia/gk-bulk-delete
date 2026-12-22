@@ -114,8 +114,9 @@ namespace GKBulkDelete
             foreach (var s in Selected.ToList())
             {
                 if (!StillThere(s) || !CanDelete(s.Item)) continue;
+                // remove exactly this stack: the game's RemoveItem takes from the last stack of the same item
                 int n = s.Item.value;
-                try { if (s.Container.RemoveItem(s.Item)) { stacks++; items += n; } }
+                try { if (s.Container.inventory.RemoveAll(x => ReferenceEquals(x, s.Item)) > 0) { stacks++; items += n; } }
                 catch (Exception e) { Log.LogWarning("Could not delete " + s.Item.id + ": " + e.Message); }
             }
             Selected.Clear();
